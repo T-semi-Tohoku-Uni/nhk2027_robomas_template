@@ -30,59 +30,12 @@
 #include <memory.h>
 #include <math.h>
 #include "byte_convert.h"
+#include "motor_control.h"
+#include "command_source.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-typedef enum { //制御モード
-  MOTOR_CONTROL_DISABLED, //出力停止
-  MOTOR_CONTROL_CURRENT,  //電流制御
-  MOTOR_CONTROL_SPEED,    //速度制御
-  MOTOR_CONTROL_POSITION, //位置制御
-} MotorControlMode;
-
-/* One controller owns both its gains and its runtime state. */
-typedef struct {
-  float kp;
-  float ki;
-  float kd;
-  float integral;
-  float previous_error;
-  float derivative_filtered;
-  float output_limit;
-} PidController;
-
-typedef struct {
-  volatile uint16_t encoder_raw;          /* 0..8191, written by CAN ISR */
-  volatile int16_t speed_rpm;             /* written by CAN ISR */
-  volatile int16_t current_raw;           /* written by CAN ISR */
-  volatile uint32_t last_feedback_ms;     /* written by CAN ISR */
-  volatile uint8_t received;
-
-  uint16_t encoder_raw_previous;          /* for multi-turn position update */
-  int32_t position_count;                 /* multi-turn encoder count */
-} MotorFeedback;
-
-typedef struct {
-  volatile float position_count;
-  volatile int16_t speed_rpm;
-  volatile int16_t current;
-} MotorTarget;
-
-typedef struct { //モーターを個別制御するための構造体
-  uint16_t can_id;                        /* fixed configuration */
-  MotorControlMode mode;
-  int16_t speed_limit_rpm; //速度上限
-  int16_t current_limit;   //電流値上限
-
-  MotorFeedback feedback;
-  MotorTarget target;
-  PidController position_pid;
-  PidController speed_pid;
-
-  int16_t current_command;                /* final command sent to the ESC */
-} Motor;
-
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -90,8 +43,6 @@ typedef struct { //モーターを個別制御するための構造体
 #define CAN_ID_MACRO_kaetekudasai 0x7FEU // example CAN ID macro for testing
 #define MAIN_CANID 0xFE
 #define responce_CANID    0x211
-#define robomas_target 0x212
-#define motor_target 0x311
 #define MOTOR_POWER_LOST_CANID 0x520     //モーターの電源がきれたことをcanで送信する時のid
 
 #define MOTOR_TIMEOUT_MS 500U
@@ -121,12 +72,9 @@ volatile uint8_t homing_done_201 = 0;
 volatile uint8_t homing_done_202 = 0;   
 
 Motor motors[4]; // PID制御対象のモーター(ID 0x201~0x204想定)
+MotorCommand commands[4];
 uint8_t TxData200[8] = {0}; // ID 1-4 (0x200で送信)用
 uint8_t TxData1FF[8] = {0}; // ID 5-8 (0x1FFで送信)用
-
-volatile float robomas_target_angle = 0.0;
-volatile float target_angle_202 = 0.0f;       
-volatile float target_angle_201 = 0.0f; 
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -144,18 +92,7 @@ void motor_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Settings);
 void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader);
 HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader);
 
-void update_total_angle(Motor *m);
-void motor_set_home(Motor *motor);
-void pid_reset(PidController *pid);
-float pid_step(PidController *pid, float target, float feedback);
-void motor_control_update(Motor *motor, MotorControlMode active_mode);
-int16_t clamp_i16(int32_t value, int16_t limit);
-
-//操作関数
-void motor_disable(Motor *motor);
-void motor_set_current(Motor *motor, int16_t target_current);
-void motor_set_speed_rpm(Motor *motor, int16_t target_speed_rpm);
-void motor_set_position_deg(Motor *motor, float target_position_deg);
+void apply_motor_command(Motor *motor, const MotorCommand *command);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -178,8 +115,6 @@ void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo1ITs)
 
       uint32_t byte_len = fdcan_dlc_to_bytes(RxHeader.DataLength);
       (void)byte_len; // suppress unused variable warning until used
-      float rxdata_f[5];
-
       // データ長0 RxData Payloadが空なリモートフレーム
       if (RxHeader.RxFrameType == FDCAN_REMOTE_FRAME)
       {
@@ -203,14 +138,10 @@ void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo1ITs)
 
             int32_t rxdata_i[2];
             u8_to_int(RxData, rxdata_i, 2U);   
-            target_angle_202 = (float)rxdata_i[0] * 8192.0f / 360.0f * 36.0f;  // 前半
-            target_angle_201 = (float)rxdata_i[1] * 8192.0f / 360.0f * 36.0f;  // 後半
-          break;
-          case motor_target:
-            if (byte_len < 16U || byte_len % 4U != 0U) break; // rxdata_f[3]を読むためには最低16バイト必要
-
-            u8_to_float(RxData,rxdata_f,byte_len / 4U);
-            robomas_target_angle  = rxdata_f[3]*8192.0 / 360.0 * 180.0 /M_PI*36;
+            command_source_set_can_position(1U,
+                (float)rxdata_i[0] * 8192.0f / 360.0f * 36.0f);
+            command_source_set_can_position(0U,
+                (float)rxdata_i[1] * 8192.0f / 360.0f * 36.0f);
           break;
           default:
             // printf("unknown CAN ID received: 0x%03lX\r\n", RxHeader.Identifier); // printf should not be used within ISR Callback
@@ -267,7 +198,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     init_flag_202 = 1;
   }
    
+    command_source_update(commands, 4U);
     for (int h = 0; h < 4; h++) {
+      apply_motor_command(&motors[h], &commands[h]);
 
       uint8_t need_homing  = 0;
       uint8_t homing_ready = 1;   // ホーミング不要なモーターは常に「完了扱い」
@@ -284,18 +217,13 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
       if (need_homing && !homing_ready) {
         active_mode = MOTOR_CONTROL_SPEED;
         motors[h].target.speed_rpm = HOMING_SPEED_RPM;
-      } else if (motors[h].mode == MOTOR_CONTROL_POSITION) {
-        if (motors[h].can_id == 0x201) {
-          motors[h].target.position_count = target_angle_201;
-          if (motors[h].target.position_count > 0.0f) {
-            motors[h].target.position_count = 0.0f;
-          }
-        } else if (motors[h].can_id == 0x202) {
-          motors[h].target.position_count = target_angle_202;
-        }
       }
 
       update_total_angle(&motors[h]);
+      if (!motors[h].feedback.received ||
+          (now - motors[h].feedback.last_feedback_ms) > MOTOR_TIMEOUT_MS) {
+        active_mode = MOTOR_CONTROL_DISABLED;
+      }
       motor_control_update(&motors[h], active_mode);
 
       // 送信データの作成
@@ -437,9 +365,10 @@ int main(void)
   MX_TIM6_Init();
   MX_FDCAN3_Init();
   /* USER CODE BEGIN 2 */
+  command_source_init();
   for (int i = 0; i < 4; i++) {
     motors[i].can_id = 0x201 + i;
-    motors[i].mode = MOTOR_CONTROL_POSITION;
+    motors[i].mode = MOTOR_CONTROL_DISABLED;
     motors[i].speed_limit_rpm = MOTOR_SPEED_LIMIT_RPM;
     motors[i].current_limit = MOTOR_CURRENT_LIMIT;
     motors[i].position_pid = (PidController){.kp = 1.2f, .output_limit = MOTOR_SPEED_LIMIT_RPM};
@@ -480,9 +409,7 @@ int main(void)
     motor_set_home(&motors[i]);
   }
 
-  /* 0x203 を定トルク（電流指令）でテスト */
-  //motors[2].mode = MOTOR_CONTROL_SPEED;
-  //motors[2].target.speed_rpm = -600;
+  /* TEST build example: configure command_source_set_test_command() here. */
 
   // タイマー割り込みを有効化する前に割り込みフラグをクリアする。
   __HAL_TIM_CLEAR_IT(&htim6, TIM_IT_UPDATE);
@@ -841,6 +768,46 @@ void motor_set_speed_rpm(Motor *motor, int16_t target_speed_rpm){
   motor->target.speed_rpm = clamp_i16(target_speed_rpm, motor->speed_limit_rpm);
   pid_reset(&motor->speed_pid);
   motor->mode = MOTOR_CONTROL_SPEED;
+}
+
+void motor_set_position_count(Motor *motor, float target_position_count)
+{
+  motor->target.position_count = target_position_count;
+  pid_reset(&motor->position_pid);
+  motor->mode = MOTOR_CONTROL_POSITION;
+}
+
+void apply_motor_command(Motor *motor, const MotorCommand *command)
+{
+  if (motor == NULL || command == NULL) return;
+
+  switch (command->mode) {
+    case MOTOR_CONTROL_CURRENT:
+      if (motor->mode != MOTOR_CONTROL_CURRENT) {
+        motor_set_current(motor, command->current);
+      } else {
+        motor->target.current = clamp_i16(command->current, motor->current_limit);
+      }
+      break;
+    case MOTOR_CONTROL_SPEED:
+      if (motor->mode != MOTOR_CONTROL_SPEED) {
+        motor_set_speed_rpm(motor, command->speed_rpm);
+      } else {
+        motor->target.speed_rpm = clamp_i16(command->speed_rpm, motor->speed_limit_rpm);
+      }
+      break;
+    case MOTOR_CONTROL_POSITION:
+      if (motor->mode != MOTOR_CONTROL_POSITION) {
+        motor_set_position_count(motor, command->position_count);
+      } else {
+        motor->target.position_count = command->position_count;
+      }
+      break;
+    case MOTOR_CONTROL_DISABLED:
+    default:
+      if (motor->mode != MOTOR_CONTROL_DISABLED) motor_disable(motor);
+      break;
+  }
 }
 /* USER CODE END 4 */
 
