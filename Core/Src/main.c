@@ -113,6 +113,10 @@ void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo1ITs)
         Error_Handler();
       }
 
+#if APP_INPUT_MODE == APP_INPUT_TEST
+      /* Drain upper-board CAN, but never accept its drive commands in TEST. */
+      continue;
+#endif
       uint32_t byte_len = fdcan_dlc_to_bytes(RxHeader.DataLength);
       (void)byte_len; // suppress unused variable warning until used
       // データ長0 RxData Payloadが空なリモートフレーム
@@ -198,7 +202,15 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     init_flag_202 = 1;
   }
    
+    /* Snapshot the CAN command array without a CAN ISR interrupting the copy. */
+#if APP_INPUT_MODE == APP_INPUT_CAN
+    uint32_t command_primask = __get_PRIMASK();
+    __disable_irq();
+#endif
     command_source_update(commands, 4U);
+#if APP_INPUT_MODE == APP_INPUT_CAN
+    __set_PRIMASK(command_primask);
+#endif
     for (int h = 0; h < 4; h++) {
       apply_motor_command(&motors[h], &commands[h]);
 
@@ -214,7 +226,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
       }
 
       MotorControlMode active_mode = motors[h].mode;
-      if (need_homing && !homing_ready) {
+      if (motors[h].mode == MOTOR_CONTROL_DISABLED) {
+        active_mode = MOTOR_CONTROL_DISABLED;
+      } else if (need_homing && !homing_ready) {
         active_mode = MOTOR_CONTROL_SPEED;
         motors[h].target.speed_rpm = HOMING_SPEED_RPM;
       }
@@ -409,7 +423,11 @@ int main(void)
     motor_set_home(&motors[i]);
   }
 
-  /* TEST build example: configure command_source_set_test_command() here. */
+#if APP_INPUT_MODE == APP_INPUT_TEST
+  printf("Command input: TEST (test_command.c)\r\n");
+#else
+  printf("Command input: CAN\r\n");
+#endif
 
   // タイマー割り込みを有効化する前に割り込みフラグをクリアする。
   __HAL_TIM_CLEAR_IT(&htim6, TIM_IT_UPDATE);

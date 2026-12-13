@@ -23,13 +23,6 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
-        },
-        {
-            "name": "Test",
-            "inherits": "Debug",
-            "cacheVariables": {
-                "NHK_COMMAND_SOURCE": "TEST"
-            }
         }
     ],
     "buildPresets": [
@@ -40,10 +33,6 @@
         {
             "name": "Release",
             "configurePreset": "Release"
-        },
-        {
-            "name": "Test",
-            "configurePreset": "Test"
         }
     ]
 }

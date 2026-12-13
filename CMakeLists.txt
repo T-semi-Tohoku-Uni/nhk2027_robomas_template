@@ -28,9 +28,6 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
 
-set(NHK_COMMAND_SOURCE "CAN" CACHE STRING "Command input source: CAN or TEST")
-set_property(CACHE NHK_COMMAND_SOURCE PROPERTY STRINGS CAN TEST)
-
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
 
@@ -50,6 +47,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     Core/Src/byte_convert.c
     Core/Src/command_source.c
+    Core/Src/test_command.c
 )
 
 # Add include paths
@@ -59,13 +57,6 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 # Add project symbols (macros)
-if(NHK_COMMAND_SOURCE STREQUAL "TEST")
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE COMMAND_SOURCE_BUILD=1)
-elseif(NHK_COMMAND_SOURCE STREQUAL "CAN")
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE COMMAND_SOURCE_BUILD=0)
-else()
-    message(FATAL_ERROR "NHK_COMMAND_SOURCE must be CAN or TEST")
-endif()
 
 # Remove wrong libob.a library dependency when using cpp files
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
