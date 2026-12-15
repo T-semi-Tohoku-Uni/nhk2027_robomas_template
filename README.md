@@ -12,12 +12,13 @@
 
 | ファイル | 役割 |
 |---|---|
-| `Core/Src/main.c` | 初期設定、指令適用、操作API、PID、CAN指令解釈、ホーミング |
+| `Core/Src/main.c` | 初期設定、HALコールバック、周期処理の呼び出し、CAN指令解釈、機構固有のホーミング |
+| `Core/Src/motor_control.c` | 共通指令の適用、操作API、PID、位置更新。HALやCANに依存しない制御演算 |
+| `Core/Src/can_comms.c` / `Core/Inc/can_comms.h` | 上位／モーターCAN初期化、DLC変換、共通送信、モーター電流指令のパケット化 |
 | `Core/Inc/app_config.h` | CAN／試験入力の選択 |
-| `Core/Src/command_source.c` / `Core/Inc/command_source.h` | 共通指令 `MotorCommand` の定義、CAN指令の保持、入力元の選択 |
+| `Core/Src/command_source.c` / `Core/Inc/command_source.h` | CAN指令の保持、入力元の選択。共通指令 `MotorCommand` を制御処理へ渡す |
 | `Core/Src/test_command.c` / `Core/Inc/test_command.h` | 試作機構を動かすための指令生成 |
-| `Core/Inc/motor_control.h` | モーター構造体と制御APIの宣言 |
-| `tests/command_source_test.c` | PC上で入力切替を検証する自動テスト。STM32のビルド対象外 |
+| `Core/Inc/motor_control.h` | モーター構造体、共通指令 `MotorCommand`、制御周期・エンコーダ定数、制御APIの宣言 |
 | `Core/Src/byte_convert.c` / `Core/Inc/byte_convert.h` | ビッグエンディアンのバイト列と `int32_t`・`float` の変換 |
 | `Core/Src/fdcan.c` | FDCAN1・FDCAN3の周辺機器／ピン初期化 |
 | `Core/Src/gpio.c` | リミットスイッチ、EXTI、LED設定 |
@@ -27,7 +28,11 @@
 | `nhk2027_robomas_template.ioc` | STM32CubeMXの設定元 |
 | `CMakeLists.txt` / `CMakePresets.json` | ビルド対象とDebug／Release設定 |
 
-周辺機器設定は原則CubeMXで変更します。再生成時には `USER CODE` 範囲外の手書き変更が消えないか確認してください。制御関数の実体は現在 `main.c` にあります。
+周辺機器設定は原則CubeMXで変更します。再生成時には `USER CODE` 範囲外の手書き変更が消えないか確認してください。`main.c` は制御演算と通信処理を呼び出す役割です。制御演算の変更は `motor_control.c`、CAN初期化や送信形式の変更は `can_comms.c`、試験指令の変更は `test_command.c` で行います。
+
+TIM6コールバックは、`check_motor_communication()` → `update_homing()` → `update_motor_controls()` → `motor_can_send_all()` → `send_motor_feedback()` の順に処理します。前後の判定・入力切替・停止優先・周期は維持しています。HALのCAN受信・EXTIコールバックは、機構との対応があるため `main.c` に残しています。
+
+`motor_can_init()` はモーター側CANを開始し、`motor_can_send_all(motors, count)` は各モーターの最終電流指令を0x200／0x1FFの8 bytesへまとめて送信します。送信バッファとヘッダーは通信側で管理します。送信失敗は戻り値と `can_tx_error_count` に反映しますが、エラー時の停止・復旧処理は追加していません。
 
 ## 起動と制御の流れ
 
@@ -116,10 +121,6 @@ if (count > 2U) {
 CAN入力・試験入力とも `MotorCommand` → `apply_motor_command()` → ホーミング／制御演算 → モーターCAN送信という共通経路です。入力を切り替えてもゲインと制御部は共有します。
 
 
-### 開発用自動テストとの違い
-
-`test_command.c` はSTM32上で実機への指令を生成する利用者向けファイルです。`tests/command_source_test.c` はPC上で入力選択やCAN指令の分離を確認する開発者向けファイルです。後者は通常のBuildボタンによるSTM32ビルドに含まれず、モーターも動かしません。
-
 電流モードはESC内部の電流制御を利用する定トルク指令です。STM32側で電流フィードバックを使うPIDは実行しません。
 
 ## 制御内部の操作API
@@ -180,7 +181,7 @@ CAN入力モードでは `0x230` の受信で0x201・0x202の共通指令が位�
 | 速度上限 | `MOTOR_SPEED_LIMIT_RPM` = 5200、各 `speed_limit_rpm`、位置PIDの `output_limit` |
 | 位置PID | 初期化部の `kp=1.2, ki=0, kd=0` |
 | 速度PID | 初期化部の `kp=5, ki=1, kd=0` |
-| 制御周期 | TIM6設定と `CONTROL_PERIOD_S` = 0.001。変更時は両方を合わせる |
+| 制御周期 | TIM6設定と `motor_control.h` の `CONTROL_PERIOD_S` = 0.001。変更時は両方を合わせる |
 | 減速比 | CAN受信の `36.0f`。試験入力の角度換算も実機に合わせる |
 | ホーミング | 固定CAN ID判定、PC0/PC1判定、`HOMING_SPEED_RPM` |
 
@@ -193,7 +194,7 @@ CAN入力モードでは `0x230` の受信で0x201・0x202の共通指令が位�
 - 0x201・0x202について500 ms超〜1199 ms未満の途絶を上位へ通知し、0x201の受信途絶が1200 msを超えるとMCUを再起動します。
 - 上位CAN指令のタイムアウトはなく、最後の目標を保持します。
 - CAN指令の周期処理へのコピーは短時間の割り込み禁止で保護しています。入力側で `motors[]` を直接操作する使い方は想定していません。
-- モーターCAN送信失敗時の処理は未実装です。`can_tx_error_count` は `CAN_SEND()` 経由の失敗を数えるため、全送信エラーを網羅しません。
+- モーターCAN送信失敗時の停止・復旧処理は未実装です。モーター送信も `CAN_SEND()` 経由となり、キュー追加失敗は `can_tx_error_count` で数えます。物理バス上の全通信エラーを網羅するカウンターではありません。
 
 変更後は次を確認してください。
 
@@ -203,4 +204,4 @@ CAN入力モードでは `0x230` の受信で0x201・0x202の共通指令が位�
 4. 明示的な駆動指令で探索を再開し、原点検出後の動作を確認する。
 5. 電流制御、速度制御、位置制御の順に対象機構で検証する。
 
-今後の設計課題は、通信異常からの復帰方針、上位CANの停止指令・指令タイムアウト、設定の集約、制御処理のファイル分離です。
+今後の設計課題は、通信異常からの復帰方針、上位CANの停止指令・指令タイムアウト、設定の集約です。

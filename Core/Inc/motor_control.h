@@ -3,12 +3,22 @@
 
 #include <stdint.h>
 
+#define CONTROL_PERIOD_S 0.001f
+#define ENCODER_COUNTS_PER_REV 8192
+
 typedef enum {
   MOTOR_CONTROL_DISABLED,
   MOTOR_CONTROL_CURRENT,
   MOTOR_CONTROL_SPEED,
   MOTOR_CONTROL_POSITION,
 } MotorControlMode;
+
+typedef struct {
+  MotorControlMode mode;
+  float position_count;
+  int16_t speed_rpm;
+  int16_t current;
+} MotorCommand;
 
 typedef struct {
   float kp;
@@ -55,7 +65,7 @@ void motor_set_current(Motor *motor, int16_t target_current);
 void motor_set_speed_rpm(Motor *motor, int16_t target_speed_rpm);
 void motor_set_position_count(Motor *motor, float target_position_count);
 void pid_reset(PidController *pid);
-int16_t clamp_i16(int32_t value, int16_t limit);
 void update_total_angle(Motor *motor);
+void apply_motor_command(Motor *motor, const MotorCommand *command);
 
 #endif

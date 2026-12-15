@@ -5,6 +5,10 @@ FDCAN_TxHeaderTypeDef TxHeader;
 volatile uint32_t can_tx_error_count = 0;
 volatile uint32_t can_rx_error_count = 0;
 
+static FDCAN_TxHeaderTypeDef TxHeader_motor;
+static void motor_CAN_filter_init(FDCAN_FilterTypeDef *filter);
+static void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *header);
+
 uint32_t fdcan_dlc_to_bytes(uint32_t dlc)
 {
   switch (dlc)
@@ -58,7 +62,7 @@ HAL_StatusTypeDef bytes_to_fdcan_dlc(uint32_t byte_len, uint32_t *dlc)
   }
 }
 
-void interboard_comms_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Settings)
+static void interboard_comms_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Settings)
 {
   Hfdcan_Filter_Settings->IdType = FDCAN_STANDARD_ID;
   Hfdcan_Filter_Settings->FilterIndex = 0;
@@ -70,7 +74,7 @@ void interboard_comms_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Setting
   Hfdcan_Filter_Settings->FilterID2 = 0x7FFU;
 }
 
-void interboard_comms_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader)
+static void interboard_comms_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader)
 {
   Htxheader->Identifier = 0x00U;
   Htxheader->IdType = FDCAN_STANDARD_ID;
@@ -144,4 +148,92 @@ HAL_StatusTypeDef CAN_SEND(uint32_t CANID, uint32_t byte_len, const uint8_t *txd
     return HAL_ERROR;
   }
   return HAL_OK;
+}
+static void motor_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Settings)
+{
+  Hfdcan_Filter_Settings->IdType = FDCAN_STANDARD_ID;
+  Hfdcan_Filter_Settings->FilterIndex = 0;
+  Hfdcan_Filter_Settings->FilterType = FDCAN_FILTER_RANGE;
+  Hfdcan_Filter_Settings->FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
+  Hfdcan_Filter_Settings->FilterID1 = 0x200;
+  Hfdcan_Filter_Settings->FilterID2 = 0x410;
+}
+
+static void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader)
+{
+  Htxheader->Identifier = 0x200;
+  Htxheader->IdType = FDCAN_STANDARD_ID;
+  Htxheader->TxFrameType = FDCAN_DATA_FRAME;
+  Htxheader->DataLength = FDCAN_DLC_BYTES_8;
+  Htxheader->ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+  Htxheader->FDFormat = FDCAN_CLASSIC_CAN;
+  Htxheader->BitRateSwitch = FDCAN_BRS_OFF;
+  Htxheader->TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+  Htxheader->MessageMarker = 0;
+}
+
+HAL_StatusTypeDef motor_can_init(void)
+{
+  FDCAN_FilterTypeDef FDCAN_Filter_settings = {0};
+  motor_CAN_filter_init(&FDCAN_Filter_settings);
+  motor_CAN_txheader_init(&TxHeader_motor);
+  if (HAL_OK != HAL_FDCAN_ConfigFilter(&hfdcan3, &FDCAN_Filter_settings))
+  {
+    printf("fdcan_configfilter is error\r\n");
+    return HAL_ERROR;
+  }
+  if (HAL_OK != HAL_FDCAN_ConfigGlobalFilter(&hfdcan3, FDCAN_REJECT, FDCAN_REJECT, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE))
+  {
+    printf("fdcan_configglobalfilter is error\r\n");
+    return HAL_ERROR;
+  }
+  if (HAL_OK != HAL_FDCAN_Start(&hfdcan3))
+  {
+    printf("fdcan_start is error\r\n");
+    return HAL_ERROR;
+  }
+  if (HAL_OK != HAL_FDCAN_ActivateNotification(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0))
+  {
+    printf("fdcan_activatenotification is error\r\n");
+    return HAL_ERROR;
+  }
+
+  return HAL_OK;
+}
+
+
+/* Group the four 16-bit current commands by the ESC command CAN ID. */
+HAL_StatusTypeDef motor_can_send_all(const Motor motors[], uint32_t count)
+{
+  uint8_t data_200[8] = {0};
+  uint8_t data_1ff[8] = {0};
+  uint8_t send_200 = 0U;
+  uint8_t send_1ff = 0U;
+  HAL_StatusTypeDef result = HAL_OK;
+  if (motors == NULL) return HAL_ERROR;
+
+  for (uint32_t i = 0U; i < count; ++i) {
+    uint8_t *payload;
+    uint32_t slot;
+    if (motors[i].can_id >= 0x201U && motors[i].can_id <= 0x204U) {
+      payload = data_200;
+      slot = motors[i].can_id - 0x201U;
+      send_200 = 1U;
+    } else if (motors[i].can_id >= 0x205U && motors[i].can_id <= 0x208U) {
+      payload = data_1ff;
+      slot = motors[i].can_id - 0x205U;
+      send_1ff = 1U;
+    } else {
+      continue;
+    }
+    const uint16_t current = (uint16_t)motors[i].current_command;
+    payload[slot * 2U] = (uint8_t)(current >> 8);
+    payload[slot * 2U + 1U] = (uint8_t)current;
+  }
+
+  if (send_200 && CAN_SEND(0x200U, 8U, data_200, &hfdcan3, &TxHeader_motor) != HAL_OK)
+    result = HAL_ERROR;
+  if (send_1ff && CAN_SEND(0x1FFU, 8U, data_1ff, &hfdcan3, &TxHeader_motor) != HAL_OK)
+    result = HAL_ERROR;
+  return result;
 }

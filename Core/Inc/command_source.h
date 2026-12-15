@@ -6,13 +6,6 @@
 #include "app_config.h"
 #include "motor_control.h"
 
-typedef struct {
-  MotorControlMode mode;
-  float position_count;
-  int16_t speed_rpm;
-  int16_t current;
-} MotorCommand;
-
 void command_source_init(void);
 void command_source_update(MotorCommand commands[], uint32_t count);
 void command_source_set_can_position(uint32_t index, float position_count);

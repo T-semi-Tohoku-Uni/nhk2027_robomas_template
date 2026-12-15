@@ -48,10 +48,8 @@
 
 #define MOTOR_TIMEOUT_MS 500U
 #define HOMING_SPEED_RPM 500
-#define CONTROL_PERIOD_S 0.001f
 #define MOTOR_CURRENT_LIMIT 16384   //電流値上限
 #define MOTOR_SPEED_LIMIT_RPM 5200  //速度上限
-#define ENCODER_COUNTS_PER_REV 8192
 
 /* USER CODE END PD */
 
@@ -63,31 +61,31 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-FDCAN_TxHeaderTypeDef TxHeader_motor;
 
 volatile uint8_t homing_done_201 = 0;   
 volatile uint8_t homing_done_202 = 0;   
 
 Motor motors[4]; // PID制御対象のモーター(ID 0x201~0x204想定)
 MotorCommand commands[4];
-uint8_t TxData200[8] = {0}; // ID 1-4 (0x200で送信)用
-uint8_t TxData1FF[8] = {0}; // ID 5-8 (0x1FFで送信)用
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-
-void motor_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Settings);
-void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader);
-HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader);
-
-void apply_motor_command(Motor *motor, const MotorCommand *command);
+static void check_motor_communication(uint32_t now);
+static void update_homing(void);
+static void update_motor_controls(uint32_t now);
+static void send_motor_feedback(void); // モーターのフィードバックを送信する関数
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo1ITs)
+/**
+ * @brief FDCAN1の受信割り込みコールバック関数
+ * @param hfdcan FDCANハンドル
+ * @param RxFifo1ITs 受信FIFO1の割り込みステータス
+ */
+void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo1ITs) //FDCAN1の受信割り込み
 {
   if ((hfdcan->Instance == FDCAN1) && (RESET != (RxFifo1ITs & FDCAN_IT_RX_FIFO1_NEW_MESSAGE)))
   {
@@ -146,10 +144,19 @@ void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo1ITs)
   }
 }
 
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){ // タイマー割り込みのコールバック関数
+  if (htim != &htim6) return;
+  const uint32_t now = HAL_GetTick();
+  check_motor_communication(now);
+  update_homing();
+  update_motor_controls(now);
+  /* Failed transmissions are counted by CAN_SEND(). */
+  (void)motor_can_send_all(motors, 4U);
+  send_motor_feedback();
+}
 
-  uint32_t now = HAL_GetTick();
-
+static void check_motor_communication(uint32_t now)
+{
   for (int h = 0; h < 2; h++) {  
     if (motors[h].feedback.received) {
       if (1199U > (now - motors[h].feedback.last_feedback_ms) &&
@@ -170,9 +177,10 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     NVIC_SystemReset(); // マイコン自身を強制的に再起動（初期化）する
   }
 
-  if (htim == &htim6) {
-    int send200_flag = 0;
-    int send1FF_flag = 0;
+}
+
+static void update_homing(void)
+{
     static int init_flag_201 = 0;
     static int init_flag_202 = 0;
     
@@ -192,6 +200,10 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
       init_flag_202 = 1;
     }
    
+}
+
+static void update_motor_controls(uint32_t now)
+{
     /* Snapshot the CAN command array without a CAN ISR interrupting the copy. */
 #if APP_INPUT_MODE == APP_INPUT_CAN
     uint32_t command_primask = __get_PRIMASK();
@@ -233,36 +245,11 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
       }
       motor_control_update(&motors[h], active_mode);
 
-      // 送信データの作成
-      if (motors[h].can_id >= 0x201 && motors[h].can_id <= 0x204) {
-        int idx = (motors[h].can_id - 0x201) * 2;
-        TxData200[idx] = (motors[h].current_command >> 8) & 0xFF;
-        TxData200[idx + 1] = motors[h].current_command & 0xFF;
-        send200_flag = 1;
-      } else if (motors[h].can_id >= 0x205 && motors[h].can_id <= 0x208) {
-        int idx = (motors[h].can_id - 0x205) * 2;
-        TxData1FF[idx] = (motors[h].current_command >> 8) & 0xFF;
-        TxData1FF[idx + 1] = motors[h].current_command & 0xFF;
-        send1FF_flag = 1;
-      }
-
     }
+}
 
-    if (send200_flag) {
-      TxHeader_motor.Identifier = 0x200;
-      TxHeader_motor.DataLength = FDCAN_DLC_BYTES_8; // 念のため
-      if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &TxHeader_motor, TxData200) != HAL_OK) {
-          // Error Handling
-      }
-    }
-
-    if (send1FF_flag) {
-      TxHeader_motor.Identifier = 0x1FF;
-      if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &TxHeader_motor, TxData1FF) != HAL_OK) {
-          // Error Handling
-      }
-    }
-
+static void send_motor_feedback(void)
+{
     static int send_counter = 0;
     send_counter++;
     if(send_counter >= 10){
@@ -278,7 +265,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
       CAN_SEND(responce_CANID, 4U, tx_angle, &hfdcan1, &TxHeader_angle);
 
     }
-  }
 }
 
 int _write(int file, char *ptr, int len)
@@ -373,6 +359,7 @@ int main(void)
   MX_FDCAN3_Init();
   /* USER CODE BEGIN 2 */
   command_source_init();
+
   for (int i = 0; i < 4; i++) {
     motors[i].can_id = 0x201 + i;
     motors[i].mode = MOTOR_CONTROL_DISABLED;
@@ -387,7 +374,7 @@ int main(void)
   if (HAL_OK != interboard_comms_CAN_RxTxSettings_init(&TxHeader)) Error_Handler();
 
   __HAL_RCC_CLEAR_RESET_FLAGS();
-  if (HAL_OK != motor_CAN_RxTxSettings_init(&TxHeader_motor)) Error_Handler();
+  if (HAL_OK != motor_can_init()) Error_Handler();
 
   printf("start!\r\n");
   printf("Waiting for motor data to set HOME position...\r\n");
@@ -487,197 +474,6 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 
-void motor_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Settings)
-{
-  Hfdcan_Filter_Settings->IdType = FDCAN_STANDARD_ID;
-  Hfdcan_Filter_Settings->FilterIndex = 0;
-  Hfdcan_Filter_Settings->FilterType = FDCAN_FILTER_RANGE;
-  Hfdcan_Filter_Settings->FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-  Hfdcan_Filter_Settings->FilterID1 = 0x200;
-  Hfdcan_Filter_Settings->FilterID2 = 0x410;
-}
-
-void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader)
-{
-  Htxheader->Identifier = 0x200;
-  Htxheader->IdType = FDCAN_STANDARD_ID;
-  Htxheader->TxFrameType = FDCAN_DATA_FRAME;
-  Htxheader->DataLength = FDCAN_DLC_BYTES_8;
-  Htxheader->ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-  Htxheader->FDFormat = FDCAN_CLASSIC_CAN;
-  Htxheader->BitRateSwitch = FDCAN_BRS_OFF;
-  Htxheader->TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-  Htxheader->MessageMarker = 0;
-}
-
-HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader)
-{
-  FDCAN_FilterTypeDef FDCAN_Filter_settings = {0};
-  motor_CAN_filter_init(&FDCAN_Filter_settings);
-  motor_CAN_txheader_init(Htxheader);
-  if (HAL_OK != HAL_FDCAN_ConfigFilter(&hfdcan3, &FDCAN_Filter_settings))
-  {
-    printf("fdcan_configfilter is error\r\n");
-    return HAL_ERROR;
-  }
-  if (HAL_OK != HAL_FDCAN_ConfigGlobalFilter(&hfdcan3, FDCAN_REJECT, FDCAN_REJECT, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE))
-  {
-    printf("fdcan_configglobalfilter is error\r\n");
-    return HAL_ERROR;
-  }
-  if (HAL_OK != HAL_FDCAN_Start(&hfdcan3))
-  {
-    printf("fdcan_start is error\r\n");
-    return HAL_ERROR;
-  }
-  if (HAL_OK != HAL_FDCAN_ActivateNotification(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0))
-  {
-    printf("fdcan_activatenotification is error\r\n");
-    return HAL_ERROR;
-  }
-
-  return HAL_OK;
-}
-
-void update_total_angle(Motor *m) { // モーターの回転角度を更新する関数
-    int16_t diff = (int16_t)(m->feedback.encoder_raw - m->feedback.encoder_raw_previous);
-    if (diff > (ENCODER_COUNTS_PER_REV / 2)) {
-        diff -= ENCODER_COUNTS_PER_REV;
-    }
-    if (diff < -(ENCODER_COUNTS_PER_REV / 2)) {
-        diff += ENCODER_COUNTS_PER_REV;
-    }
-    m->feedback.position_count += diff;
-    m->feedback.encoder_raw_previous = m->feedback.encoder_raw;
-}
-
-void pid_reset(PidController *pid){ // PIDコントローラーをリセットする関数
-  pid->integral = 0.0f;
-  pid->previous_error = 0.0f;
-  pid->derivative_filtered = 0.0f;
-}
-
-float pid_step(PidController *pid, float target, float feedback){ // PIDコントローラーのステップ計算を行う関数
-  if (pid == NULL) return 0.0f;
-
-  const float error = target - feedback;
-  const float derivative = (error - pid->previous_error) / CONTROL_PERIOD_S;
-  float output;
-
-  pid->integral += error * CONTROL_PERIOD_S;
-  if (pid->ki != 0.0f) {
-    const float integral_limit = pid->output_limit / fabsf(pid->ki);
-    if (pid->integral > integral_limit) pid->integral = integral_limit;
-    if (pid->integral < -integral_limit) pid->integral = -integral_limit;
-  }
-  pid->derivative_filtered += (derivative - pid->derivative_filtered) / 8.0f;
-  output = pid->kp * error + pid->ki * pid->integral + pid->kd * pid->derivative_filtered;
-
-  if (output > pid->output_limit) output = pid->output_limit;
-  if (output < -pid->output_limit) output = -pid->output_limit;
-  pid->previous_error = error;
-  return output;
-}
-
-int16_t clamp_i16(int32_t value, int16_t limit) // 32ビット整数を [-limit, limit] の範囲に収める関数
-{
-  if (value > limit) return limit;
-  if (value < -limit) return (int16_t)-limit;
-  return (int16_t)value;
-}
-
-void motor_set_home(Motor *motor){ // モーターのホームポジションを設定する関数
-  motor->feedback.encoder_raw_previous = motor->feedback.encoder_raw;
-  motor->feedback.position_count = 0;
-  motor->target.position_count = 0.0f;
-  pid_reset(&motor->position_pid);
-  pid_reset(&motor->speed_pid);
-}
-
-void motor_control_update(Motor *motor, MotorControlMode active_mode){ // モーターの制御を更新する関数
-  if (motor == NULL) return;
-
-  float speed_target;
-
-  switch (active_mode) {
-    case MOTOR_CONTROL_CURRENT: // モーターの制御モードが電流制御の場合
-      motor->current_command = clamp_i16(motor->target.current, motor->current_limit);
-      break;
-    case MOTOR_CONTROL_SPEED: // モーターの制御モードが速度制御の場合
-      motor->current_command = clamp_i16((int32_t)pid_step(&motor->speed_pid,
-          (float)motor->target.speed_rpm, (float)motor->feedback.speed_rpm), motor->current_limit);
-      break;
-    case MOTOR_CONTROL_POSITION: // モーターの制御モードが位置制御の場合
-      speed_target = pid_step(&motor->position_pid, motor->target.position_count,
-                              (float)motor->feedback.position_count);
-      motor->target.speed_rpm = clamp_i16((int32_t)speed_target, motor->speed_limit_rpm);
-      motor->current_command = clamp_i16((int32_t)pid_step(&motor->speed_pid,
-          (float)motor->target.speed_rpm, (float)motor->feedback.speed_rpm), motor->current_limit);
-      break;
-    case MOTOR_CONTROL_DISABLED: // モーターの制御モードが無効の場合
-    default:
-      motor->current_command = 0;
-      break;
-  }
-}
-
-//操作関数
-void motor_disable(Motor *motor){  //モーターを停止する関数
-  motor->mode = MOTOR_CONTROL_DISABLED;
-  motor->target.current = 0;
-  motor->current_command = 0;
-  pid_reset(&motor->position_pid);
-  pid_reset(&motor->speed_pid);
-}
-
-void motor_set_current(Motor *motor, int16_t target_current){ //モーターの目標電流を設定する関数
-  motor->target.current = clamp_i16(target_current, motor->current_limit);
-  motor->mode = MOTOR_CONTROL_CURRENT;
-}
-
-void motor_set_speed_rpm(Motor *motor, int16_t target_speed_rpm){ //モーターの目標速度を設定する関数
-  motor->target.speed_rpm = clamp_i16(target_speed_rpm, motor->speed_limit_rpm);
-  pid_reset(&motor->speed_pid);
-  motor->mode = MOTOR_CONTROL_SPEED;
-}
-
-void motor_set_position_count(Motor *motor, float target_position_count){ //モーターの目標位置を設定する関数
-  motor->target.position_count = target_position_count;
-  pid_reset(&motor->position_pid);
-  motor->mode = MOTOR_CONTROL_POSITION;
-}
-
-void apply_motor_command(Motor *motor, const MotorCommand *command){ //モーターにコマンドを適用する関数
-  if (motor == NULL || command == NULL) return;
-
-  switch (command->mode) { 
-    case MOTOR_CONTROL_CURRENT: // モーターの制御モードが電流制御の場合
-      if (motor->mode != MOTOR_CONTROL_CURRENT) {
-        motor_set_current(motor, command->current);
-      } else {
-        motor->target.current = clamp_i16(command->current, motor->current_limit);
-      }
-      break;
-    case MOTOR_CONTROL_SPEED: // モーターの制御モードが速度制御の場合
-      if (motor->mode != MOTOR_CONTROL_SPEED) {
-        motor_set_speed_rpm(motor, command->speed_rpm);
-      } else {
-        motor->target.speed_rpm = clamp_i16(command->speed_rpm, motor->speed_limit_rpm);
-      }
-      break;
-    case MOTOR_CONTROL_POSITION: // モーターの制御モードが位置制御の場合
-      if (motor->mode != MOTOR_CONTROL_POSITION) {
-        motor_set_position_count(motor, command->position_count);
-      } else {
-        motor->target.position_count = command->position_count;
-      }
-      break;
-    case MOTOR_CONTROL_DISABLED:
-    default:
-      if (motor->mode != MOTOR_CONTROL_DISABLED) motor_disable(motor);
-      break;
-  }
-}
 /* USER CODE END 4 */
 
 /**
