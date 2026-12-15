@@ -10,16 +10,18 @@
 
 ## ファイル構成
 
+`User/` への移行途中です。手書きの共通モジュールと設定を `User/Src`・`User/Inc` へ移動済みです。起動処理・HALコールバックはまだ `Core/Src/main.c` にあり、`user_main.c` と `app_main()` の導入は次の段階で行います。`README_SEPARATION.md` は移行完了後の目標構成を示しています。
+
 | ファイル | 役割 |
 |---|---|
 | `Core/Src/main.c` | 初期設定、HALコールバック、周期処理の呼び出し、CAN指令解釈、機構固有のホーミング |
-| `Core/Src/motor_control.c` | 共通指令の適用、操作API、PID、位置更新。HALやCANに依存しない制御演算 |
-| `Core/Src/can_comms.c` / `Core/Inc/can_comms.h` | 上位／モーターCAN初期化、DLC変換、共通送信、モーター電流指令のパケット化 |
-| `Core/Inc/app_config.h` | CAN／試験入力の選択 |
-| `Core/Src/command_source.c` / `Core/Inc/command_source.h` | CAN指令の保持、入力元の選択。共通指令 `MotorCommand` を制御処理へ渡す |
-| `Core/Src/test_command.c` / `Core/Inc/test_command.h` | 試作機構を動かすための指令生成 |
-| `Core/Inc/motor_control.h` | モーター構造体、共通指令 `MotorCommand`、制御周期・エンコーダ定数、制御APIの宣言 |
-| `Core/Src/byte_convert.c` / `Core/Inc/byte_convert.h` | ビッグエンディアンのバイト列と `int32_t`・`float` の変換 |
+| `User/Src/motor_control.c` | 共通指令の適用、操作API、PID、位置更新。HALやCANに依存しない制御演算 |
+| `User/Src/can_comms.c` / `User/Inc/can_comms.h` | 上位／モーターCAN初期化、DLC変換、共通送信、モーター電流指令のパケット化 |
+| `User/Inc/app_config.h` | CAN／試験入力の選択 |
+| `User/Src/command_source.c` / `User/Inc/command_source.h` | CAN指令の保持、入力元の選択。共通指令 `MotorCommand` を制御処理へ渡す |
+| `User/Src/test_command.c` / `User/Inc/test_command.h` | 試作機構を動かすための指令生成 |
+| `User/Inc/motor_control.h` | モーター構造体、共通指令 `MotorCommand`、制御周期・エンコーダ定数、制御APIの宣言 |
+| `User/Src/byte_convert.c` / `User/Inc/byte_convert.h` | ビッグエンディアンのバイト列と `int32_t`・`float` の変換 |
 | `Core/Src/fdcan.c` | FDCAN1・FDCAN3の周辺機器／ピン初期化 |
 | `Core/Src/gpio.c` | リミットスイッチ、EXTI、LED設定 |
 | `Core/Src/tim.c` | TIM6による制御周期の設定 |
@@ -85,7 +87,7 @@ TIM6コールバックは、`check_motor_communication()` → `update_homing()` 
 
 ### 入力元を選ぶ
 
-`Core/Inc/app_config.h` の次の1行を変更します。既定値はCAN入力です。
+`User/Inc/app_config.h` の次の1行を変更します。既定値はCAN入力です。
 
 ```c
 #define APP_INPUT_MODE APP_INPUT_CAN
@@ -95,7 +97,7 @@ TIM6コールバックは、`check_motor_communication()` → `update_homing()` 
 
 ### 試験動作を書く
 
-`Core/Src/test_command.c` の `test_command_update()` 内、全台停止を設定するループの後に記述します。例えば0x203へ電流指令を出す場合は次のようにします。
+`User/Src/test_command.c` の `test_command_update()` 内、全台停止を設定するループの後に記述します。例えば0x203へ電流指令を出す場合は次のようにします。
 
 ```c
 if (count > 2U) {

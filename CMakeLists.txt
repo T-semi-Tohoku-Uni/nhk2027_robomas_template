@@ -45,17 +45,18 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
-    Core/Src/byte_convert.c
-    Core/Src/motor_control.c
-    Core/Src/can_comms.c
-    Core/Src/command_source.c
-    Core/Src/test_command.c
+    User/Src/byte_convert.c
+    User/Src/motor_control.c
+    User/Src/can_comms.c
+    User/Src/command_source.c
+    User/Src/test_command.c
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
     Core/Inc
+    User/Inc
 )
 
 # Add project symbols (macros)
