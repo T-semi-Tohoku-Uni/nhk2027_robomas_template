@@ -5,6 +5,8 @@
 #define APP_INPUT_TEST 1
 
 /* Change only this setting, then use the usual VS Code Build button. */
+//CAN指令によるモーター制御：APP_INPUT_CAN(デフォルト)
+//テスト用のモーター制御：APP_INPUT_TEST と設定すること
 #ifndef APP_INPUT_MODE
 #define APP_INPUT_MODE APP_INPUT_CAN
 #endif

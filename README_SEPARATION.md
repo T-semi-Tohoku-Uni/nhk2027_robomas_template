@@ -47,7 +47,7 @@ nhk2027_mcu_template/
 Reset
  └─> main() [Core/Src/main.c]
       ├─ HAL_Init() / SystemClock_Config()
-      ├─ MX_GPIO_Init() / MX_USART2_UART_Init() / MX_FDCAN1_Init() / MX_TIM6_Init()
+      ├─ MX_GPIO_Init() / MX_USART2_UART_Init() / MX_FDCAN1_Init() / MX_TIM6_Init() / MX_FDCAN3_Init()
       └─ app_main() [User/Src/user_main.c]
           ├─ setup()        <-- 初期設定はここに記述
           └─ while (1)

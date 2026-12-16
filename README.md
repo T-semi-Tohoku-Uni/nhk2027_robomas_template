@@ -10,11 +10,12 @@
 
 ## ファイル構成
 
-`User/` への移行途中です。手書きの共通モジュールと設定を `User/Src`・`User/Inc` へ移動済みです。起動処理・HALコールバックはまだ `Core/Src/main.c` にあり、`user_main.c` と `app_main()` の導入は次の段階で行います。`README_SEPARATION.md` は移行完了後の目標構成を示しています。
+通常の開発は `User/` 配下で行います。`Core/Src/main.c` はCubeMXの初期化後に `app_main()` を呼び、以後は `User/Src/user_main.c` の `setup()` と `loop()` が動作します。分離構成の詳細は `README_SEPARATION.md` を参照してください。
 
 | ファイル | 役割 |
 |---|---|
-| `Core/Src/main.c` | 初期設定、HALコールバック、周期処理の呼び出し、CAN指令解釈、機構固有のホーミング |
+| `Core/Src/main.c` | CubeMXによるクロック・周辺機器初期化と `app_main()` 呼び出し |
+| `User/Src/user_main.c` / `User/Inc/user_main.h` | `app_main()`・`setup()`・`loop()`、機構設定、HALコールバック、CAN指令解釈、ホーミング、ログ出力 |
 | `User/Src/motor_control.c` | 共通指令の適用、操作API、PID、位置更新。HALやCANに依存しない制御演算 |
 | `User/Src/can_comms.c` / `User/Inc/can_comms.h` | 上位／モーターCAN初期化、DLC変換、共通送信、モーター電流指令のパケット化 |
 | `User/Inc/app_config.h` | CAN／試験入力の選択 |
@@ -25,14 +26,14 @@
 | `Core/Src/fdcan.c` | FDCAN1・FDCAN3の周辺機器／ピン初期化 |
 | `Core/Src/gpio.c` | リミットスイッチ、EXTI、LED設定 |
 | `Core/Src/tim.c` | TIM6による制御周期の設定 |
-| `Core/Src/usart.c` | UART設定。`printf()` の出力処理はmain.cの `_write()` |
+| `Core/Src/usart.c` | UART設定。`printf()` の出力処理はuser_main.cの `_write()` |
 | `Core/Src/stm32g4xx_it.c` | CAN・タイマー・EXTIの割り込み入口 |
 | `nhk2027_robomas_template.ioc` | STM32CubeMXの設定元 |
 | `CMakeLists.txt` / `CMakePresets.json` | ビルド対象とDebug／Release設定 |
 
-周辺機器設定は原則CubeMXで変更します。再生成時には `USER CODE` 範囲外の手書き変更が消えないか確認してください。`main.c` は制御演算と通信処理を呼び出す役割です。制御演算の変更は `motor_control.c`、CAN初期化や送信形式の変更は `can_comms.c`、試験指令の変更は `test_command.c` で行います。
+周辺機器設定は原則CubeMXで変更します。再生成時には `USER CODE` 範囲外の手書き変更が消えないか確認してください。`user_main.c` は制御演算と通信処理を呼び出す役割です。制御演算の変更は `motor_control.c`、CAN初期化や送信形式の変更は `can_comms.c`、試験指令の変更は `test_command.c` で行います。
 
-TIM6コールバックは、`check_motor_communication()` → `update_homing()` → `update_motor_controls()` → `motor_can_send_all()` → `send_motor_feedback()` の順に処理します。前後の判定・入力切替・停止優先・周期は維持しています。HALのCAN受信・EXTIコールバックは、機構との対応があるため `main.c` に残しています。
+TIM6コールバックは、`check_motor_communication()` → `update_homing()` → `update_motor_controls()` → `motor_can_send_all()` → `send_motor_feedback()` の順に処理します。前後の判定・入力切替・停止優先・周期は維持しています。HALのCAN受信・EXTIコールバックは、機構との対応があるため `user_main.c` に集約しています。
 
 `motor_can_init()` はモーター側CANを開始し、`motor_can_send_all(motors, count)` は各モーターの最終電流指令を0x200／0x1FFの8 bytesへまとめて送信します。送信バッファとヘッダーは通信側で管理します。送信失敗は戻り値と `can_tx_error_count` に反映しますが、エラー時の停止・復旧処理は追加していません。
 
@@ -42,7 +43,9 @@ TIM6コールバックは、`check_motor_communication()` → `update_homing()` 
 2. 指令入力とモーターごとのCAN ID・上限・PIDゲインを初期化する。初期モードは全台停止です。
 3. CANを開始し、いずれか1台のフィードバックを待つ。
 4. 100 ms後、全台に `motor_set_home()` を呼んで現在位置をゼロとして設定する。
-5. TIM6を開始し、1 ms周期で制御する。メインループは現在空です。
+5. `setup()` の最後にTIM6を開始し、1 ms周期で制御する。以後 `app_main()` が `loop()` を繰り返し呼びます。`loop()` は現在空です。
+
+アプリケーションの起動処理は `User/Src/user_main.c` の `setup()` にあります。モーター・指令の初期化 → CAN開始 → フィードバック待ち → 位置ゼロ設定 → TIM6開始の順序は維持しています。フィードバックが1台も来なければ `setup()` 内で待機し、`loop()` には到達しません。`Core/Src/main.c` の `while (1)` には通常到達しないため、処理は `loop()` に記述してください。
 
 周期処理は「スイッチ確認 → 選択した入力元から指令取得・適用 → 停止／ホーミング／通常制御の選択 → 多回転位置更新 → フィードバックの受信状態確認 → 電流指令算出 → モーターCAN送信」の順です。指令未設定のモーターは停止を維持します。
 
@@ -118,7 +121,7 @@ if (count > 2U) {
 
 `APP_INPUT_MODE` を `APP_INPUT_CAN` に戻し、同じBuildボタンでビルド・書き込みを行います。試験関数は呼ばれなくなります。
 
-現在の本番CAN指令は `main.c` の0x230受信処理で、8 bytes中の前半 `int32_t` を0x202、後半を0x201の出力軸角度[deg]として、減速比36でカウントへ換算しています。速度・電流のCAN設定関数はありますが、それを呼ぶ受信ID／パケット定義は未実装です。追加する際は `command_source_set_can_speed()` / `command_source_set_can_current()` を使います。
+現在の本番CAN指令は `user_main.c` の0x230受信処理で、8 bytes中の前半 `int32_t` を0x202、後半を0x201の出力軸角度[deg]として、減速比36でカウントへ換算しています。速度・電流のCAN設定関数はありますが、それを呼ぶ受信ID／パケット定義は未実装です。追加する際は `command_source_set_can_speed()` / `command_source_set_can_current()` を使います。
 
 CAN入力・試験入力とも `MotorCommand` → `apply_motor_command()` → ホーミング／制御演算 → モーターCAN送信という共通経路です。入力を切り替えてもゲインと制御部は共有します。
 

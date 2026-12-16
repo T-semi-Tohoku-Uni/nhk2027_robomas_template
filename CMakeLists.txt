@@ -45,6 +45,7 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    User/Src/user_main.c
     User/Src/byte_convert.c
     User/Src/motor_control.c
     User/Src/can_comms.c
