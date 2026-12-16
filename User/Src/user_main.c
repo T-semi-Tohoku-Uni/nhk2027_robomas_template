@@ -232,7 +232,8 @@ static void update_homing(void)
    
 }
 
-static void update_motor_controls(uint32_t now)
+// モーター制御の更新。割り込み内で呼び出される。
+static void update_motor_controls(uint32_t now) 
 {
     /* Snapshot the CAN command array without a CAN ISR interrupting the copy. */
 #if APP_INPUT_MODE == APP_INPUT_CAN

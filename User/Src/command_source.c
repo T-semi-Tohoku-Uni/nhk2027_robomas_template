@@ -6,15 +6,18 @@
 
 static MotorCommand can_commands[COMMAND_SOURCE_MOTOR_COUNT];
 
+// コマンドソースを初期化。これは起動時に1回呼び出す必要がある
 void command_source_init(void)
 {
   memset(can_commands, 0, sizeof(can_commands));
 }
 
+// 選択したソース（CANまたはテスト）から取得した最新のコマンドで、commands配列を更新
 void command_source_update(MotorCommand commands[], uint32_t count)
 {
   if (commands == NULL) return;
   if (count > COMMAND_SOURCE_MOTOR_COUNT) count = COMMAND_SOURCE_MOTOR_COUNT;
+  //以下、テストモードの場合は、テスト用のコマンドを生成する。CANモードの場合は、CANで受信したコマンドをコピーする。
 #if APP_INPUT_MODE == APP_INPUT_TEST
   test_command_update(commands, count);
 #else

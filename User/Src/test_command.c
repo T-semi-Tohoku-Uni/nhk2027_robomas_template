@@ -1,4 +1,5 @@
 #include "test_command.h"
+#include "main.h"
 
 void test_command_update(MotorCommand commands[], uint32_t count)
 {
