@@ -1,4 +1,4 @@
-# NHK2027 Robomas制御テンプレート
+# nhk2027 ロボマス制御テンプレート
 
 ## 要件
 
@@ -10,7 +10,7 @@
 
 ## ファイル構成
 
-通常の開発は `User/` 配下で行います。`Core/Src/main.c` はCubeMXの初期化後に `app_main()` を呼び、以後は `User/Src/user_main.c` の `setup()` と `loop()` が動作します。分離構成の詳細は `README_SEPARATION.md` を参照してください。
+通常の開発は `User/` 配下で行う。`Core/Src/main.c` はCubeMXの初期化後に `app_main()` を呼び、以後は `User/Src/user_main.c` の `setup()` と `loop()` が動作する。分離構成の詳細は `README_SEPARATION.md` を参照してください。
 
 | ファイル | 役割 |
 |---|---|
@@ -31,7 +31,7 @@
 | `nhk2027_robomas_template.ioc` | STM32CubeMXの設定元 |
 | `CMakeLists.txt` / `CMakePresets.json` | ビルド対象とDebug／Release設定 |
 
-周辺機器設定は原則CubeMXで変更します。再生成時には `USER CODE` 範囲外の手書き変更が消えないか確認してください。`user_main.c` は制御演算と通信処理を呼び出す役割です。制御演算の変更は `motor_control.c`、CAN初期化や送信形式の変更は `can_comms.c`、試験指令の変更は `test_command.c` で行います。
+`user_main.c` は制御演算と通信処理を呼び出す役割です。制御演算の変更は `motor_control.c`、CAN初期化や送信形式の変更は `can_comms.c`、試験指令の変更は `test_command.c` で行います。
 
 TIM6コールバックは、`check_motor_communication()` → `update_homing()` → `update_motor_controls()` → `motor_can_send_all()` → `send_motor_feedback()` の順に処理します。前後の判定・入力切替・停止優先・周期は維持しています。HALのCAN受信・EXTIコールバックは、機構との対応があるため `user_main.c` に集約しています。
 
@@ -86,7 +86,7 @@ TIM6コールバックは、`check_motor_communication()` → `update_homing()` 
 
 制御コアは `MotorCommand` だけを受け取り、指令入力は `CommandSource` で切り替えます。
 
-ビルドはVS Code左下のBuildボタンに統一できます。Debug／Releaseは最適化などの設定であり、入力元の選択とは独立しています。旧Testプリセットは削除しました。選択中の場合はDebugへ切り替えてください。
+## 使い方
 
 ### 入力元を選ぶ
 
